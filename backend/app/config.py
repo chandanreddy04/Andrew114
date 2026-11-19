@@ -60,6 +60,19 @@ class Settings(BaseSettings):
     # Models on a laptop are slower, and the first plan also loads the model.
     ai_timeout_seconds: float = 15.0
     ollama_timeout_seconds: float = 45.0
+    # Claude also words missed check-in alerts more clearly (not Ollama: too
+    # slow on a laptop, and it changed facts). It never
+    # decides whether an alert goes out: if it's slow, fails, or leaves out or
+    # changes a fact, the fixed text is sent. Kept short so alerts stay on time.
+    ai_alert_texts: bool = True
+    alert_ai_timeout_seconds: float = 10.0
+    # Describes the outfit photo in words for the alert ("black hoodie, blue
+    # jeans"), right after it's uploaded. With "claude" the photo is sent to
+    # Anthropic; with "ollama" it stays on this computer.
+    ai_outfit_description: bool = True
+    # qwen3.5:4b got every test picture right; llava-phi3 made up clothes.
+    ollama_vision_model: str = "qwen3.5:4b"
+    outfit_timeout_seconds: float = 120.0
 
     # Browsers allowed to call the API (the Expo web preview). "*" = any.
     cors_origins: str = "*"

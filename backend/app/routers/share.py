@@ -80,7 +80,7 @@ def _sos_page(db: Db, sos: SosEvent, token: str) -> HTMLResponse:
         rows.append(f"<h2>Phone battery</h2><p>{sos.battery_level}%</p>")
     if session and db.get(SessionPhoto, session.id) is not None:
         rows.append(
-            f"<h2>What they were wearing</h2>"
+            f"<h2>What they were wearing</h2>{_outfit(db, session.id)}"
             f"<img src='/s/{escape(token)}/photo' alt='Outfit photo'>"
         )
     rows.append("<p><strong>Please contact them now.</strong></p>")
@@ -123,11 +123,19 @@ def details_page(token: str, db: Db) -> HTMLResponse:
         )
     if db.get(SessionPhoto, check_in.id) is not None:
         rows.append(
-            f"<h2>What they were wearing</h2>"
+            f"<h2>What they were wearing</h2>{_outfit(db, check_in.id)}"
             f"<img src='/s/{escape(token)}/photo' alt='Outfit photo'>"
         )
     rows.append("<p><strong>Please try to contact them.</strong></p>")
     return HTMLResponse(_page(f"{name} needs checking on", "".join(rows)), headers=PRIVATE)
+
+
+def _outfit(db: Db, check_in_id) -> str:
+    """The outfit in words above the photo (empty if it wasn't described)."""
+    photo = db.get(SessionPhoto, check_in_id)
+    if photo is None or not photo.outfit_description:
+        return ""
+    return f"<p>{escape(photo.outfit_description)}</p>"
 
 
 def _profile_picture(db: Db, user_id, token: str, name: str) -> str:

@@ -15,10 +15,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from app import sms
+from app import alert_ai, sms
 from app.cache import clear_history_cache
 from app.config import get_settings
-from app.models import CheckIn, Contact, SosEvent, User, utcnow
+from app.models import CheckIn, Contact, SessionPhoto, SosEvent, User, utcnow
 
 SENDING = "Sending…"
 UNKNOWN_NAME = "Someone who listed you as a trusted contact"
@@ -97,50 +97,80 @@ def mark_missed(db: Session, check_in_id: uuid.UUID | None = None) -> int:
 
 def send_missed_alerts(db: Session) -> int:
     """Text the Circle of everyone whose check-in was missed and not yet texted."""
-    claimed = (
-        db.execute(
+    waiting = db.scalars(
+        select(CheckIn.id).where(CheckIn.status == "missed", CheckIn.alerts_sent_at.is_(None))
+    ).all()
+    sent = 0
+    for check_in_id in waiting:
+        # The text is written first (the AI may take a few seconds), then the
+        # alert is claimed, so a crash while writing never loses an alert.
+        message = alert_message(db, db.get(CheckIn, check_in_id))
+        claimed = db.execute(
             update(CheckIn)
-            .where(CheckIn.status == "missed", CheckIn.alerts_sent_at.is_(None))
+            .where(CheckIn.id == check_in_id, CheckIn.alerts_sent_at.is_(None))
             .values(alerts_sent_at=utcnow(), alerts_summary=SENDING)
-            .returning(CheckIn.id)
-        )
-        .scalars()
-        .all()
-    )
-    db.commit()
-
-    for check_in_id in claimed:
-        check_in = db.get(CheckIn, check_in_id)
-        user_id = check_in.user_id
-        result = sms.text_everyone(circle_of(db, user_id), missed_message(db, check_in))
+            .returning(CheckIn.user_id)
+        ).scalar()
+        db.commit()
+        if claimed is None:
+            continue  # another worker is texting this one
+        result = sms.text_everyone(circle_of(db, claimed), message)
         db.execute(
             update(CheckIn)
             .where(CheckIn.id == check_in_id)
             .values(alerts_summary=result.summary, alerts_sent_count=result.sent)
         )
         db.commit()
-        clear_history_cache(str(user_id))
-    return len(claimed)
+        clear_history_cache(str(claimed))
+        sent += 1
+    return sent
 
 
-def missed_message(db: Session, check_in: CheckIn) -> str:
+def missed_facts(db: Session, check_in: CheckIn) -> dict[str, str | None]:
+    """What the Circle is told about a missed check-in."""
+    photo = db.get(SessionPhoto, check_in.id)
+    location = maps_link(check_in.latitude, check_in.longitude) if check_in.share_location else None
+    return {
+        "name": display_name(db, check_in.user_id),
+        "due": format_time(check_in.return_by, check_in.time_zone),
+        "destination": check_in.destination,
+        "outfit": photo.outfit_description if photo else None,
+        "location_at": (
+            format_time(check_in.location_at, check_in.time_zone)
+            if location and check_in.location_at
+            else None
+        ),
+        "location_link": location,
+        "details_link": details_link(check_in.share_token),
+    }
+
+
+def alert_message(db: Session, check_in: CheckIn) -> str:
+    """The missed check-in text: worded by the AI when it gets every fact right."""
+    facts = missed_facts(db, check_in)
+    return alert_ai.word_missed_alert(facts, missed_message(facts))
+
+
+def missed_message(facts: dict[str, str | None]) -> str:
     """
-    "🚨 Androyit alert: Alex hasn't checked in. They were going to Central
-    Park and expected to be back by 9:30 PM EDT. Last known location: <map>
+    The fixed text: "🚨 Androyit alert: Alex hasn't checked in. They were going
+    to Central Park and expected to be back by 9:30 PM EDT. Wearing: black
+    hoodie, blue jeans. Last known location (8:50 PM EDT): <map>
     Details and photo: <link> Please try to contact them."
     """
-    name = display_name(db, check_in.user_id)
-    back_by = format_time(check_in.return_by, check_in.time_zone)
-    going = f"They were going to {check_in.destination} and" if check_in.destination else "They"
+    destination = facts.get("destination")
+    going = f"They were going to {destination} and" if destination else "They"
     parts = [
-        f"🚨 Androyit alert: {name} hasn't checked in. {going} expected to be back by {back_by}."
+        f"🚨 Androyit alert: {facts['name']} hasn't checked in. "
+        f"{going} expected to be back by {facts['due']}."
     ]
-    location = maps_link(check_in.latitude, check_in.longitude) if check_in.share_location else None
-    if location:
-        parts.append(f"Last known location: {location}")
-    link = details_link(check_in.share_token)
-    if link:
-        parts.append(f"Details: {link}")
+    if facts.get("outfit"):
+        parts.append(f"Wearing: {facts['outfit']}.")
+    if facts.get("location_link"):
+        when = f" ({facts['location_at']})" if facts.get("location_at") else ""
+        parts.append(f"Last known location{when}: {facts['location_link']}")
+    if facts.get("details_link"):
+        parts.append(f"Details: {facts['details_link']}")
     parts.append("Please try to contact them.")
     return " ".join(parts)
 

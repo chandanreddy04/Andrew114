@@ -10,17 +10,19 @@ known location. These are only shown to your Circle if an alert triggers
 (app/routers/share.py), and deleted 7 days after the session ends.
 """
 
+import logging
 import secrets
 import uuid
 from datetime import timedelta
 
-from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app import alerts, plans, tasks
+from app import alert_ai, alerts, plans, tasks
 from app.cache import clear_history_cache, hit_rate_limit
 from app.config import get_settings
+from app.db import SessionLocal
 from app.deps import CurrentUser, Db
 from app.models import CheckIn, SessionPhoto, utcnow
 from app.photos import read_photo
@@ -34,6 +36,8 @@ from app.schemas import (
     PlanIn,
     PlanOut,
 )
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/check-ins", tags=["check-ins"])
 
@@ -160,21 +164,57 @@ def update_location(
 
 @router.put("/{check_in_id}/photo", status_code=status.HTTP_204_NO_CONTENT)
 async def upload_photo(
-    check_in_id: uuid.UUID, photo: UploadFile, user: CurrentUser, db: Db
+    check_in_id: uuid.UUID,
+    photo: UploadFile,
+    user: CurrentUser,
+    db: Db,
+    background: BackgroundTasks,
 ) -> Response:
     """The outfit photo (JPEG or PNG, at most 5 MB). Replaces any earlier one."""
     c = _own(db, user.id, check_in_id, lock=True)
     _still_going(c)
     content, content_type = await read_photo(photo)
+    uploaded_at = utcnow()
     existing = db.get(SessionPhoto, c.id)
     if existing is None:
-        db.add(SessionPhoto(check_in_id=c.id, content_type=content_type, content=content))
+        db.add(
+            SessionPhoto(
+                check_in_id=c.id,
+                content_type=content_type,
+                content=content,
+                created_at=uploaded_at,
+            )
+        )
     else:
         existing.content_type, existing.content = content_type, content
-        existing.created_at = utcnow()
+        existing.created_at = uploaded_at
+        existing.outfit_description = None
     db.commit()
     clear_history_cache(str(user.id))
+    # Described after the reply, so the upload stays quick.
+    background.add_task(describe_outfit, c.id, uploaded_at)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def describe_outfit(check_in_id: uuid.UUID, uploaded_at) -> None:
+    """Save the outfit photo in words for alert texts. Never raises."""
+    try:
+        with SessionLocal() as db:
+            photo = db.get(SessionPhoto, check_in_id)
+            if photo is None:
+                return
+            content, content_type = photo.content, photo.content_type
+        outfit = alert_ai.describe_outfit(content, content_type)
+        if not outfit:
+            return
+        with SessionLocal() as db:
+            photo = db.get(SessionPhoto, check_in_id)
+            # Skip if the photo was replaced or deleted meanwhile.
+            if photo is not None and photo.created_at == uploaded_at:
+                photo.outfit_description = outfit
+                db.commit()
+    except Exception:  # noqa: BLE001 - the photo link is still in the alert
+        log.exception("Couldn't describe the outfit photo")
 
 
 @router.delete("/{check_in_id}/photo", status_code=status.HTTP_204_NO_CONTENT)

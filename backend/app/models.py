@@ -193,6 +193,9 @@ class SessionPhoto(Base):
     content_type: Mapped[str] = mapped_column(String(30))
     content: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # The outfit in words ("black hoodie, blue jeans"), written by the AI
+    # after upload. Empty until then, or if no AI could describe it.
+    outfit_description: Mapped[str | None] = mapped_column(String(160))
 
 
 class SosEvent(Base):
