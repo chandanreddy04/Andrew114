@@ -23,6 +23,7 @@ import { useTheme } from '@/hooks/use-theme';
 import { askNotificationPermission } from '@/services/notifications';
 import { choosePhoto } from '@/services/photos';
 import { readPlan } from '@/services/server';
+import { useVoicePlan, voiceAvailable } from '@/services/voice';
 import { useSafety } from '@/state/safety-store';
 import { inShownOrder } from '@/utils/alert';
 import { formatClock } from '@/utils/time';
@@ -81,12 +82,13 @@ export default function CheckInScreen() {
   // "11:00 AM or 11:00 PM?": the time could be either, so you pick.
   const [timeChoices, setTimeChoices] = useState<Date[]>([]);
 
-  async function fillFromPlan() {
-    if (!plan.trim() || reading) return;
+  // `text` is passed when it was just spoken (the box may not show it yet).
+  async function fillFromPlan(text: string = plan) {
+    if (!text.trim() || reading) return;
     setReading(true);
     setPlanNote(null);
     setTimeChoices([]);
-    const result = await readPlan(plan.trim());
+    const result = await readPlan(text.trim());
     setReading(false);
     if (!result.ok) {
       setPlanNote({ text: result.error, problem: true });
@@ -105,6 +107,22 @@ export default function CheckInScreen() {
       setPlanNote({ text: 'Filled in below. Check it, then start your session.', problem: false });
     }
   }
+
+  // Saying the plan: the words fill the box as you speak, then it's read
+  // just like tapping Fill in. It never starts the session.
+  const voice = useVoicePlan({
+    onWords: (text) => {
+      setPlan(text);
+      setPlanNote(null);
+      setTimeChoices([]);
+    },
+    onDone: (text) => {
+      setPlan(text);
+      fillFromPlan(text);
+    },
+    onProblem: (text) => setPlanNote({ text, problem: true }),
+  });
+  const listening = voice.state !== 'idle';
 
   function pickTime(choice: Date) {
     setReturnBy(choice);
@@ -255,29 +273,76 @@ export default function CheckInScreen() {
               setPlanNote(null);
               setTimeChoices([]);
             }}
-            placeholder="e.g. Dinner at Olive Garden on Main St, back by 11"
+            placeholder={
+              listening ? 'Listening… say your plan' : 'e.g. Dinner at Olive Garden on Main St, back by 11'
+            }
             placeholderTextColor={theme.textSecondary}
             multiline
             maxLength={300}
+            editable={!listening}
             accessibilityLabel="Describe your plans"
             style={[styles.planInput, { color: theme.text }]}
           />
-          <Pressable
-            onPress={fillFromPlan}
-            disabled={!plan.trim() || reading}
-            accessibilityRole="button"
-            accessibilityLabel="Fill in the form from your plans"
-            style={[styles.fillButton, (!plan.trim() || reading) && styles.dimmed]}>
-            {reading ? (
-              <ActivityIndicator size="small" color={Brand.onColor} />
-            ) : (
-              <Ionicons name="sparkles-outline" size={18} color={Brand.onColor} />
+          <View style={styles.planButtons}>
+            {/* Say your plan (only in app builds that have speech recognition). */}
+            {voiceAvailable && (
+              <Pressable
+                onPress={listening ? voice.stop : voice.start}
+                disabled={reading || voice.state === 'starting'}
+                accessibilityRole="button"
+                accessibilityLabel={listening ? 'Stop listening' : 'Say your plan'}
+                style={[
+                  styles.micButton,
+                  listening
+                    ? { backgroundColor: Brand.red, borderColor: Brand.red }
+                    : { borderColor: Brand.green },
+                  reading && styles.dimmed,
+                ]}>
+                <Ionicons
+                  name={listening ? 'stop' : 'mic'}
+                  size={18}
+                  color={listening ? Brand.onColor : Brand.green}
+                />
+                <ThemedText
+                  type="smallBold"
+                  style={{ color: listening ? Brand.onColor : Brand.green }}>
+                  {listening ? 'Stop' : 'Say it'}
+                </ThemedText>
+              </Pressable>
             )}
-            <ThemedText type="smallBold" style={{ color: Brand.onColor }}>
-              {reading ? 'Reading…' : 'Fill in'}
-            </ThemedText>
-          </Pressable>
+            <Pressable
+              onPress={() => fillFromPlan()}
+              disabled={!plan.trim() || reading || listening}
+              accessibilityRole="button"
+              accessibilityLabel="Fill in the form from your plans"
+              style={[styles.fillButton, (!plan.trim() || reading || listening) && styles.dimmed]}>
+              {reading ? (
+                <ActivityIndicator size="small" color={Brand.onColor} />
+              ) : (
+                <Ionicons name="sparkles-outline" size={18} color={Brand.onColor} />
+              )}
+              <ThemedText type="smallBold" style={{ color: Brand.onColor }}>
+                {reading ? 'Reading…' : 'Fill in'}
+              </ThemedText>
+            </Pressable>
+          </View>
         </View>
+        {listening && (
+          <ThemedText type="small" style={{ color: theme.textSecondary }}>
+            Listening… it stops when you stop talking.
+          </ThemedText>
+        )}
+        {/* Without the mic button (Expo Go), the keyboard's dictation mic
+            works too; the reader handles spoken times like "eleven thirty
+            pm". No mic on the web keyboard. */}
+        {Platform.OS !== 'web' && !voiceAvailable && !plan && (
+          <View style={styles.hintRow}>
+            <Ionicons name="mic-outline" size={14} color={theme.textSecondary} />
+            <ThemedText type="small" style={{ color: theme.textSecondary }}>
+              Tip: tap the mic on your keyboard to say your plan.
+            </ThemedText>
+          </View>
+        )}
         {reading && (
           <ThemedText type="small" style={{ color: theme.textSecondary }}>
             Reading your plan… this can take a few seconds.
@@ -504,8 +569,21 @@ const styles = StyleSheet.create({
     minHeight: 56,
     textAlignVertical: 'top',
   },
+  planButtons: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: Spacing.two,
+  },
+  micButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.one,
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+  },
   fillButton: {
-    alignSelf: 'flex-end',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.one,
@@ -513,6 +591,11 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
+  },
+  hintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.one,
   },
   choiceRow: {
     flexDirection: 'row',
