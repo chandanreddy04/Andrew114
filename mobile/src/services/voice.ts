@@ -43,6 +43,10 @@ const speech =
 
 export const voiceAvailable = speech !== null;
 
+// The phone has one recognizer, but several boxes can listen (the plan box
+// and the trip assistant): only the one that started it gets the words.
+let owner: symbol | null = null;
+
 // Stop listening after this long, even if the phone still hears noise.
 const MAX_LISTEN_MS = 20 * 1000;
 
@@ -94,26 +98,33 @@ export function useVoicePlan(handlers: {
   });
   const heard = useRef('');
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const me = useRef(Symbol('voice'));
 
   useEffect(() => {
     if (!speech) return;
+    const id = me.current;
+    const mine = () => owner === id;
     const clearTimer = () => {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
     };
     const subscriptions = [
       speech.addListener('result', (event) => {
+        if (!mine()) return;
         const text = event.results[0]?.transcript?.trim() ?? '';
         if (!text) return;
         heard.current = text;
         latest.current.onWords(text);
       }),
       speech.addListener('error', (event) => {
+        if (!mine()) return;
         const message = problemFor(event.error);
         // An error after some words (e.g. a call came in): keep the words.
         if (message && !heard.current) latest.current.onProblem(message);
       }),
       speech.addListener('end', () => {
+        if (!mine()) return;
+        owner = null;
         clearTimer();
         setState('idle');
         const text = heard.current;
@@ -123,30 +134,31 @@ export function useVoicePlan(handlers: {
     ];
     // Stop (keeping what was heard) if the app goes to the background.
     const appState = AppState.addEventListener('change', (next) => {
-      if (next !== 'active') speech.stop();
+      if (next !== 'active' && mine()) speech.stop();
     });
     return () => {
       clearTimer();
       subscriptions.forEach((subscription) => subscription.remove());
       appState.remove();
-      speech.abort(); // leaving the screen: stop listening, ignore the words
+      if (mine()) {
+        owner = null;
+        speech.abort(); // leaving the screen: stop listening, ignore the words
+      }
     };
   }, []);
 
   async function start() {
-    if (!speech || state !== 'idle') return;
+    if (!speech || state !== 'idle' || owner !== null) return;
+    owner = me.current;
     setState('starting');
+    const giveUp = (problem: Parameters<typeof problemFor>[0]) => {
+      owner = null;
+      setState('idle');
+      latest.current.onProblem(problemFor(problem)!);
+    };
     const { granted } = await speech.requestPermissionsAsync().catch(() => ({ granted: false }));
-    if (!granted) {
-      setState('idle');
-      latest.current.onProblem(problemFor('not-allowed')!);
-      return;
-    }
-    if (!speech.isRecognitionAvailable()) {
-      setState('idle');
-      latest.current.onProblem(problemFor('service-not-allowed')!);
-      return;
-    }
+    if (!granted) return giveUp('not-allowed');
+    if (!speech.isRecognitionAvailable()) return giveUp('service-not-allowed');
     heard.current = '';
     try {
       speech.start({
@@ -166,9 +178,7 @@ export function useVoicePlan(handlers: {
         },
       });
     } catch {
-      setState('idle');
-      latest.current.onProblem(problemFor('unknown')!);
-      return;
+      return giveUp('unknown');
     }
     setState('listening');
     timer.current = setTimeout(() => speech.stop(), MAX_LISTEN_MS);
@@ -176,7 +186,7 @@ export function useVoicePlan(handlers: {
 
   // Stop now and use what was heard so far.
   function stop() {
-    speech?.stop();
+    if (owner === me.current) speech?.stop();
   }
 
   return { state, start, stop };

@@ -20,11 +20,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from app import plans
+from app import trip_agent as trip_assistant
 from app.cache import get_redis
 from app.config import get_settings
 from app.db import engine
 from app.errors import bugsnag_enabled, configure_bugsnag
-from app.routers import auth, check_ins, client_errors, contacts, history, me, share, sos
+from app.routers import (
+    auth,
+    check_ins,
+    client_errors,
+    contacts,
+    history,
+    me,
+    share,
+    sos,
+    trip_agent,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx logs every request URL, which includes the Twilio account id.
@@ -52,12 +63,13 @@ if bugsnag_enabled():
 
     app.add_middleware(BugsnagMiddleware)
 
-for router in (auth, me, contacts, check_ins, sos, history, client_errors, share):
+for router in (auth, me, contacts, check_ins, sos, history, client_errors, share, trip_agent):
     app.include_router(router.router)
 
 if settings.ai_provider.strip().lower() == "ollama":
     # Load the local AI model in the background, so the first plan isn't slow.
     threading.Thread(target=plans.warm_up_ollama, daemon=True).start()
+    threading.Thread(target=trip_assistant.warm_up, daemon=True).start()
 
 
 @app.get("/", tags=["health"])

@@ -16,13 +16,14 @@ import { BigButton } from '@/components/big-button';
 import { PhotoViewer } from '@/components/photo-viewer';
 import { TextInput } from '@/components/text';
 import { TimeWheelPicker } from '@/components/time-wheel-picker';
+import { TripChat } from '@/components/trip-chat';
 import { Screen } from '@/components/screen';
 import { ThemedText } from '@/components/themed-text';
 import { Brand, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import { askNotificationPermission } from '@/services/notifications';
 import { choosePhoto } from '@/services/photos';
-import { readPlan } from '@/services/server';
+import { readPlan, type TripDraft } from '@/services/server';
 import { useVoicePlan, voiceAvailable } from '@/services/voice';
 import { useSafety } from '@/state/safety-store';
 import { inShownOrder } from '@/utils/alert';
@@ -123,6 +124,16 @@ export default function CheckInScreen() {
     onProblem: (text) => setPlanNote({ text, problem: true }),
   });
   const listening = voice.state !== 'idle';
+
+  // The trip assistant: plan by chatting; it fills in this form.
+  const [chatting, setChatting] = useState(false);
+  function applyTripDraft(draft: TripDraft) {
+    setChatting(false);
+    if (draft.destination) setDestination(draft.destination);
+    if (draft.returnBy) setReturnBy(draft.returnBy);
+    setTimeChoices([]);
+    setPlanNote({ text: 'Filled in by the assistant. Check it, then start your session.', problem: false });
+  }
 
   function pickTime(choice: Date) {
     setReturnBy(choice);
@@ -332,6 +343,18 @@ export default function CheckInScreen() {
             Listening… it stops when you stop talking.
           </ThemedText>
         )}
+        {/* Not sure what to write? The assistant asks what it needs. */}
+        <Pressable
+          onPress={() => setChatting(true)}
+          disabled={reading || listening}
+          accessibilityRole="button"
+          accessibilityLabel="Plan with the trip assistant"
+          style={[styles.hintRow, styles.assistantLink, (reading || listening) && styles.dimmed]}>
+          <Ionicons name="chatbubbles-outline" size={18} color={Brand.green} />
+          <ThemedText type="smallBold" style={{ color: Brand.green }}>
+            Plan with assistant
+          </ThemedText>
+        </Pressable>
         {/* Without the mic button (Expo Go), the keyboard's dictation mic
             works too; the reader handles spoken times like "eleven thirty
             pm". No mic on the web keyboard. */}
@@ -518,6 +541,16 @@ export default function CheckInScreen() {
         />
       )}
 
+      {/* Opened fresh each time, starting with what's in the plan box. */}
+      {chatting && (
+        <TripChat
+          visible
+          firstMessage={plan}
+          onClose={() => setChatting(false)}
+          onUse={applyTripDraft}
+        />
+      )}
+
       {/* View photo: full screen, with change / remove underneath. */}
       <PhotoViewer
         uri={photoUri}
@@ -596,6 +629,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.one,
+  },
+  assistantLink: {
+    alignSelf: 'flex-start',
+    paddingVertical: Spacing.one,
   },
   choiceRow: {
     flexDirection: 'row',

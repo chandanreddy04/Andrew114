@@ -49,10 +49,14 @@ class Plan:
     choices: list[datetime] = field(default_factory=list)
 
 
-def read_plan(text: str, now: datetime, time_zone: str | None = None) -> Plan:
-    """`now` is the phone's local time (with its UTC offset)."""
+def read_plan(text: str, now: datetime, time_zone: str | None = None, use_ai: bool = True) -> Plan:
+    """`now` is the phone's local time (with its UTC offset).
+
+    `use_ai=False` uses only the built-in reader: instant, and what the trip
+    assistant (app/trip_agent.py) uses on every message.
+    """
     now = now.astimezone(_zone(time_zone, now))
-    fields = ask_ai(text, now)
+    fields = ask_ai(text, now) if use_ai else None
     source = "ai"
     basic = read_basic(text, now)
     if fields is None:

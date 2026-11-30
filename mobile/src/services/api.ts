@@ -157,10 +157,16 @@ async function refreshTokens(): Promise<boolean> {
   return refreshing;
 }
 
-async function send<T>(method: string, path: string, body?: unknown, token?: string): Promise<ApiResult<T>> {
+async function send<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  token?: string,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<ApiResult<T>> {
   if (!API_URL) return { ok: false, status: 0, error: 'Not connected to the server' };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   // A FormData body (a photo upload) is sent as-is; fetch sets its own
   // multipart Content-Type. Everything else is JSON.
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
@@ -186,17 +192,25 @@ async function send<T>(method: string, path: string, body?: unknown, token?: str
   }
 }
 
-/** A request as the logged-in user (refreshes the login if it expired). */
-export async function request<T>(method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
+/**
+ * A request as the logged-in user (refreshes the login if it expired).
+ * `timeoutMs` is for slow ones, like the trip assistant on a laptop's AI.
+ */
+export async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs?: number,
+): Promise<ApiResult<T>> {
   const current = await getSession();
   if (!current) return { ok: false, status: 401, error: 'Not logged in' };
 
-  const first = await send<T>(method, path, body, current.accessToken);
+  const first = await send<T>(method, path, body, current.accessToken, timeoutMs);
   if (first.ok || first.status !== 401) return first;
 
   if (!(await refreshTokens())) return first;
   const renewed = await getSession();
-  return send<T>(method, path, body, renewed?.accessToken);
+  return send<T>(method, path, body, renewed?.accessToken, timeoutMs);
 }
 
 /**

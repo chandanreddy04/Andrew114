@@ -191,6 +191,36 @@ class PlanOut(BaseModel):
     choices: list[datetime] = []
 
 
+class TripMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(min_length=1, max_length=300)
+
+
+class TripDraft(BaseModel):
+    destination: str | None = Field(default=None, max_length=120)
+    return_by: datetime | None = None
+
+
+class TripChatIn(BaseModel):
+    # The whole conversation so far, ending with your latest message.
+    messages: list[TripMessage] = Field(min_length=1, max_length=24)
+    draft: TripDraft = TripDraft()
+    # The phone's current local time, with its UTC offset.
+    now: datetime
+    time_zone: str | None = Field(default=None, max_length=64)
+
+
+class TripChatOut(BaseModel):
+    reply: str
+    # Answer buttons for the reply; tapping one sends its text.
+    options: list[str]
+    draft: TripDraft
+    # Ready: open Start Session filled in, for you to check and start.
+    done: bool
+    # "ai" (the agent answered) or "basic" (fixed questions).
+    source: Literal["ai", "basic"]
+
+
 class KeepOut(BaseModel):
     delete_after: datetime
 

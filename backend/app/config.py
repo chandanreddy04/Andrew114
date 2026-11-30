@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     # qwen3.5:4b got every test picture right; llava-phi3 made up clothes.
     ollama_vision_model: str = "qwen3.5:4b"
     outfit_timeout_seconds: float = 120.0
+    # The trip assistant (chat to plan a session), with AI_PROVIDER=ollama:
+    # a model that can call tools. Otherwise it asks fixed questions.
+    trip_agent_model: str = "qwen3.5:4b"
 
     # Browsers allowed to call the API (the Expo web preview). "*" = any.
     cors_origins: str = "*"

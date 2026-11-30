@@ -213,6 +213,67 @@ export async function readPlan(text: string): Promise<ReadPlan> {
   };
 }
 
+// The trip assistant: chat to plan a session. The server's AI asks what's
+// missing and fills a draft; nothing is started.
+export type TripMessage = { role: 'user' | 'assistant'; text: string };
+export type TripDraft = { destination: string | null; returnBy: Date | null };
+export type TripReply =
+  | {
+      ok: true;
+      reply: string;
+      // Answer buttons; tapping one sends its text.
+      options: string[];
+      draft: TripDraft;
+      // Ready: fill in Start Session for you to check and start.
+      done: boolean;
+    }
+  | { ok: false; error: string };
+
+// The AI on a laptop can take up to about 80 s for one message.
+const TRIP_TIMEOUT_MS = 100 * 1000;
+
+export async function sendTripMessage(
+  messages: TripMessage[],
+  draft: TripDraft,
+): Promise<TripReply> {
+  const result = await request<{
+    reply: string;
+    options: string[];
+    draft: { destination: string | null; return_by: string | null };
+    done: boolean;
+  }>(
+    'POST',
+    '/v1/trip-agent/message',
+    {
+      messages,
+      draft: { destination: draft.destination, return_by: draft.returnBy?.toISOString() ?? null },
+      now: localTimeWithOffset(new Date()),
+      time_zone: timeZone(),
+    },
+    TRIP_TIMEOUT_MS,
+  );
+  if (!result.ok) {
+    return {
+      ok: false,
+      error:
+        result.status === 0
+          ? 'No answer from the server (too slow, or offline). Try again, or fill in the form.'
+          : result.error,
+    };
+  }
+  const { reply, options, draft: next, done } = result.data;
+  return {
+    ok: true,
+    reply,
+    options,
+    done,
+    draft: {
+      destination: next.destination,
+      returnBy: next.return_by ? new Date(next.return_by) : null,
+    },
+  };
+}
+
 /** Your last known location for this session (shared only if an alert triggers). */
 export async function updateCheckInLocation(
   id: string,
