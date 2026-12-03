@@ -61,6 +61,17 @@ _VAGUE_PLACE = re.compile(
 _WHERE = re.compile(
     r"\bwhere\b|\b(?:name of|which|what)\b.*\b(?:place|spot|venue|bar|restaurant)\b", re.I
 )
+# A reply saying the session is on ("Your session is now active", "I've
+# started your check-in", "you're being tracked"). It isn't until they tap
+# Start. A few words may come between, but not punctuation, so "When should
+# the session end? Back by 9" isn't caught.
+_STARTED = re.compile(
+    r"\b(?:session|check-?in|timer)(?:\s+\w+){0,3}\s+"
+    r"(?:started|active|running|live|underway|begun)\b"
+    r"|\b(?:started|starting|activated|began)\s+(?:your|the)\s+(?:session|check-?in|timer)\b"
+    r"|\bbeing tracked\b|\btracking you\b",
+    re.I,
+)
 # Words that change an earlier answer ("actually Sam's place").
 _CHANGE = re.compile(r"\b(?:actually|instead|changed?|rather|no wait|not\s+\w+\s+anymore)\b", re.I)
 
@@ -157,7 +168,8 @@ def _without_company(place: str) -> str:
 def _names_a_place(text: str, messages: list[dict]) -> bool:
     """Trust the reader's place only after "at", "to" or "@", or as the answer
     to "Where are you going?" (so "not sure yet" isn't read as a place)."""
-    if re.search(r"(?:^|\s)(?:at|to|@)\s*\w", text, re.I):
+    # "at" and "to" as whole words: not the start of "tonight" or "attending".
+    if re.search(r"(?:^|\s)(?:(?:at|to)\s+|@\s*)\w", text, re.I):
         return True
     asked = messages[-2]["text"] if len(messages) > 1 else ""
     return bool(_WHERE.search(asked))
@@ -169,17 +181,21 @@ def check_draft(draft: Draft, context: Context) -> Draft:
         draft.destination if draft.destination and _said(draft.destination, context) else None
     )
     return_by = draft.return_by
-    if return_by is not None:
-        ahead = return_by - context.now
-        if return_by.tzinfo is None or not plans.EARLIEST <= ahead <= plans.LATEST:
-            return_by = None
+    # No time zone: dropped before the subtraction, which would fail.
+    if return_by is not None and (
+        return_by.tzinfo is None or not plans.EARLIEST <= return_by - context.now <= plans.LATEST
+    ):
+        return_by = None
     return Draft(destination=destination, return_by=return_by)
 
 
 def _said(place: str, context: Context) -> bool:
     """Is this place in what the person said? (So a model can't make one up.)"""
     wanted = _squash(place).removeprefix("the ")
-    return bool(wanted) and any(wanted in _squash(text) for text in context.user_texts)
+    # Whole words only: "bar" isn't in "barbecue".
+    return bool(wanted) and any(
+        f" {wanted} " in f" {_squash(text)} " for text in context.user_texts
+    )
 
 
 def _squash(text: str) -> str:
@@ -461,7 +477,12 @@ def _ask_turn(args: dict, draft: Draft) -> Turn | None:
     options = args.get("options")
     if isinstance(options, str):
         options = [options]
-    if not question or not isinstance(options, list):
+    if not question:
+        return None
+    if _WHERE.search(question):
+        # Only you know where you're going: no guessed places as buttons.
+        return Turn(reply=question, draft=draft, options=["Skip"])
+    if not isinstance(options, list):
         return None
     clean: list[str] = []
     for option in options:
@@ -469,13 +490,11 @@ def _ask_turn(args: dict, draft: Draft) -> Turn | None:
         # No made-up places as buttons ("A restaurant", "Another place").
         if _VAGUE_PLACE.match(text):
             continue
-        if text and len(text) <= OPTION_MAX and text not in clean:
+        # Same button in other capitals ("back by 9 pm") counts once.
+        if text and len(text) <= OPTION_MAX and text.lower() not in map(str.lower, clean):
             clean.append(text)
     if not clean:
         return None
-    if _WHERE.search(question):
-        # Only you know where you're going: no guessed places as buttons.
-        clean = ["Skip"]
     return Turn(reply=question, draft=draft, options=clean[:MAX_OPTIONS])
 
 
@@ -487,7 +506,7 @@ def _clean_reply(text: object) -> str | None:
     if not text or len(text) > REPLY_MAX:
         return None
     # It must never tell them the session is running: it isn't until they tap Start.
-    if re.search(r"\b(?:session|check-?in) (?:has |is )?(?:started|active|running)\b", text, re.I):
+    if _STARTED.search(text):
         return None
     return text
 

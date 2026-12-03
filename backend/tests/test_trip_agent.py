@@ -390,3 +390,73 @@ def test_where_question_only_offers_skip(model):
     script += [call("ask", question="Where are you going?", options=["The grocery store", "Skip"])]
     turn = chat("not sure yet")
     assert turn.options == ["Skip"]
+
+
+def test_at_and_to_must_be_whole_words():
+    assert trip_agent._names_a_place("Dinner at Joe's", say("Dinner at Joe's"))
+    assert trip_agent._names_a_place("Coffee @joes", say("Coffee @joes"))
+    for text in ("Drinks tonight", "Gym, back tomorrow", "attending a wedding"):
+        assert not trip_agent._names_a_place(text, say(text))
+    assert chat("attending a wedding").draft.destination is None
+
+
+def test_time_without_time_zone_is_dropped_not_an_error():
+    draft = Draft(return_by=datetime(2026, 11, 30, 21, 0))  # no time zone
+    turn = chat("not sure yet", draft=draft)
+    assert turn.draft.return_by is None
+    assert turn.reply == trip_agent.WHEN_QUESTION
+
+
+def test_place_must_be_whole_words_they_said():
+    said = context("barbecue at home", "Dinner at Joe’s Pizza")
+    assert not trip_agent._said("bar", said)
+    assert trip_agent._said("Joe's Pizza", said)
+    assert trip_agent._said("pizza", said)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your session is now active.",
+        "Your session has been started.",
+        "I've started your check-in. Anything else?",
+        "You're all set and being tracked now.",
+        "Your check-in timer is running!",
+    ],
+)
+def test_more_ways_of_saying_session_started_are_not_used(text):
+    assert trip_agent._clean_reply(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "When will you be back?",
+        "When should the session end? Pick a time.",
+        "Your check-in starts when you tap Start. When will you be back?",
+    ],
+)
+def test_ordinary_questions_are_still_used(text):
+    assert trip_agent._clean_reply(text) == text
+
+
+def test_where_question_with_only_vague_buttons_still_offers_skip(model):
+    script, _ = model
+    script += [
+        call("ask", question="Where are you going?", options=["A restaurant", "Another place"])
+    ]
+    turn = chat("not sure yet")
+    assert turn.options == ["Skip"] and turn.source == "ai"
+
+
+def test_same_button_in_other_capitals_counts_once(model):
+    script, _ = model
+    script += [
+        call(
+            "ask",
+            question="When will you be back?",
+            options=["Back by 9:00 PM", "back by 9:00 pm", "Back by 10:00 PM"],
+        )
+    ]
+    turn = chat("not sure yet")
+    assert turn.options == ["Back by 9:00 PM", "Back by 10:00 PM"]
